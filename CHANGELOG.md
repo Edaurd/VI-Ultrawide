@@ -8,6 +8,7 @@
 - Darner and Tequila: loaded from their `mods` folder, the mod adds these two options and leaves the rest to the port's own ultrawide support.
 
 ### Fixed
+- LMB (LarpMoreBetter) 0.9: the pause menu's map stayed in the middle 16:9 with `map_ultrawide = true`, and so did the whole interface with `ui_16x9 = false`. LMB draws the whole interface on a 3840x2160 canvas and centres it, whatever the screen's shape; the canvas now gets the screen's shape.
 - On 32:9 (and other aspects that are not near a preset), `fov_scale = 1` was fish-eyed (#25). The game divides the FOV by the nearest entry of its 8-aspect preset table, and 32:9 (3.5556) snaps to 16:9 (1.7778), doubling the camera FOV; with the real aspect as the divisor the FOV stays unchanged (as at 16:9, and as `fov_scale = 0.5` did at 32:9). 21:9 screens that already matched a preset keep their FOV; 3440x1440 drops by 2.3%.
 
 ## v0.1.11
