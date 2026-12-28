@@ -3,8 +3,8 @@
 ## Unreleased
 
 ### Added
-- `ui_16x9` (on by default): the HUD, prompts and menus stay in the middle 16:9 of a wider screen.
-- `map_ultrawide` (off by default): with `ui_16x9`, the pause menu's map alone fills the whole width.
+- `ui_16x9` (off by default): the HUD, prompts and menus stay in the middle 16:9 of a wider screen.
+- `map_ultrawide` (on by default): with `ui_16x9`, the pause menu's map alone fills the whole width.
 - Darner and Tequila: loaded from their `mods` folder, the mod adds these two options and leaves the rest to the port's own ultrawide support.
 
 ### Fixed
