@@ -35,13 +35,13 @@ const FOV_ASPECT_DISP: usize = 0x4163244;
 /// real aspect and the target's own formula becomes aspect / aspect = 1 (FOV unchanged, Hor+), like fov_scale 0.5.
 const FOV_ASPECT_CALL: usize = 0x416323B;
 
-fn f32b(v: f64) -> [u8; 4] {
+pub fn f32b(v: f64) -> [u8; 4] {
     (v as f32).to_le_bytes()
 }
-fn rel(target: usize, next: usize) -> [u8; 4] {
+pub fn rel(target: usize, next: usize) -> [u8; 4] {
     (target as i64 - next as i64).to_le_bytes()[..4].try_into().unwrap()
 }
-fn hex(s: &str) -> Vec<u8> {
+pub fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
@@ -555,13 +555,14 @@ fn hud_k(o: &Options) -> Option<f64> {
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.
-struct Asm { at: usize, c: Vec<u8>, labels: Vec<(&'static str, usize)>, fix: Vec<(usize, &'static str)> }
+pub struct Asm { pub at: usize, pub c: Vec<u8>, labels: Vec<(&'static str, usize)>, fix: Vec<(usize, &'static str)> }
 impl Asm {
-    fn b(&mut self, h: &str) -> &mut Self { self.c.extend(hex(h)); self }
+    pub fn new(at: usize) -> Self { Asm { at, c: vec![], labels: vec![], fix: vec![] } }
+    pub fn b(&mut self, h: &str) -> &mut Self { self.c.extend(hex(h)); self }
     fn d(&mut self, v: u32) -> &mut Self { self.c.extend(v.to_le_bytes()); self }
-    fn to(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 4; self.c.extend(rel(rva, n)); self }
-    fn j(&mut self, op: &str, l: &'static str) -> &mut Self { self.b(op); self.fix.push((self.c.len(), l)); self.c.extend([0; 4]); self }
-    fn l(&mut self, l: &'static str) -> &mut Self { self.labels.push((l, self.c.len())); self }
+    pub fn to(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 4; self.c.extend(rel(rva, n)); self }
+    pub fn j(&mut self, op: &str, l: &'static str) -> &mut Self { self.b(op); self.fix.push((self.c.len(), l)); self.c.extend([0; 4]); self }
+    pub fn l(&mut self, l: &'static str) -> &mut Self { self.labels.push((l, self.c.len())); self }
     /// disp32 to `rva` for an instruction that has one imm8 after the displacement
     fn to_imm(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self }
     /// cmp byte [rip+rva], 0
@@ -569,7 +570,7 @@ impl Asm {
     /// cmp byte [rip+rva], imm8
     fn cmp_b(&mut self, rva: usize, imm: u8) -> &mut Self { self.b("803d"); let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self.c.push(imm); self }
     fn rva(&self, l: &str) -> usize { self.at + self.labels.iter().find(|x| x.0 == l).unwrap().1 }
-    fn resolve(&mut self) {
+    pub fn resolve(&mut self) {
         for (p, l) in std::mem::take(&mut self.fix) {
             let t = self.labels.iter().find(|x| x.0 == l).unwrap_or_else(|| panic!("label {l}")).1;
             self.c[p..p + 4].copy_from_slice(&rel(t, p + 4));
@@ -1059,7 +1060,41 @@ fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
     let ok = unsafe { ReadProcessMemory(-1isize as *mut c_void, addr as *const c_void, v.as_mut_ptr().cast(), n, &mut got) };
     (ok != 0 && got == n).then_some(v)
 }
-pub fn memory_patcher(o: Options) {
+/// Keeps the lens of binoculars and scopes from streaking on a wide screen (scope_16x9).
+/// Err: the places where the game's code is another, nothing is changed.
+fn scope(base: usize, o: &Options) -> Result<(), Vec<usize>> {
+    if !o.scope_16x9 { return Ok(()) }
+    let read = |rva: usize, n: usize| peek(base + rva, n);
+    let bad = differing(&crate::scope::patches(0)[1..], &read);
+    if !bad.is_empty() { return Err(bad) }
+    let Some(at) = alloc_near(base, &read, crate::scope::MEM) else {
+        eprintln!("uw: no memory near the game; binoculars and scopes are left as they are");
+        return Ok(());
+    };
+    write(base, &crate::scope::patches(at - base));
+    eprintln!("uw: binoculars and scopes: lens fitted to the wide screen");
+    Ok(())
+}
+
+fn scope_or_say(base: usize, o: &Options) {
+    if let Err(bad) = scope(base, o) {
+        eprintln!("uw: game code differs at {}; binoculars and scopes are left as they are", offsets(&bad));
+    }
+}
+
+fn write(base: usize, list: &[Patch]) {
+    for (at, _, new) in list {
+        let mut old = 0u32;
+        unsafe {
+            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
+            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
+            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
+        }
+    }
+}
+
+/// `full`: every patch the options ask for; else only the scope fix (nothing else is wanted).
+pub fn memory_patcher(o: Options, full: bool) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
@@ -1084,6 +1119,14 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
+                if !full {
+                    match scope(base, &o) {
+                        Ok(()) => return,
+                        Err(b) => bad = b, // perhaps it is still being read in
+                    }
+                    addr = m.base + m.size.max(0x1000);
+                    continue;
+                }
                 if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
@@ -1116,15 +1159,9 @@ pub fn memory_patcher(o: Options) {
                         let my = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
                         eprintln!("uw: safe zone slider min set to x={mx}, y={my} (vanilla {SAFEZONE_VANILLA_MIN})");
                     }
-                    for (at, _, new) in &list {
-                        let mut old = 0u32;
-                        unsafe {
-                            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
-                            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
-                            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
-                        }
-                    }
+                    write(base, &list);
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
+                    scope_or_say(base, &o);
                     return;
                 }
             }
