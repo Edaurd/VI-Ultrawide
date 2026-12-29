@@ -11,7 +11,7 @@ use crate::sys::*;
 use crate::tiles;
 
 pub type Patch = (usize, Vec<u8>, Vec<u8>);
-type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
+pub type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
 
 const PRESET_TABLE: usize = 0x615C0C0; // 5 entries of (w, h, fps, 1)
 const ASSERT: usize = 0x247AF2B;
@@ -41,7 +41,7 @@ fn f32b(v: f64) -> [u8; 4] {
 fn rel(target: usize, next: usize) -> [u8; 4] {
     (target as i64 - next as i64).to_le_bytes()[..4].try_into().unwrap()
 }
-fn hex(s: &str) -> Vec<u8> {
+pub fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
@@ -925,11 +925,11 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
 }
 
 /// Offsets of the patches whose expected bytes are not there.
-fn differing(p: &[Patch], read: Read) -> Vec<usize> {
+pub fn differing(p: &[Patch], read: Read) -> Vec<usize> {
     p.iter().filter(|(at, old, _)| read(*at, old.len()).as_ref() != Some(old)).map(|x| x.0).collect()
 }
 
-fn offsets(v: &[usize]) -> String {
+pub fn offsets(v: &[usize]) -> String {
     let mut s = v.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(", ");
     if v.len() > 8 { s += &format!(" and {} more", v.len() - 8) }
     s
@@ -1053,13 +1053,26 @@ unsafe extern "system" {
 }
 /// Copies n bytes, or None if any page is unreadable. Unlike a plain read it cannot fault: the host
 /// (Dar***) maps and reprotects memory on other threads, so a page checked readable can be gone a moment later.
-fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
+pub fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
     let mut v = vec![0u8; n];
     let mut got = 0usize;
     let ok = unsafe { ReadProcessMemory(-1isize as *mut c_void, addr as *const c_void, v.as_mut_ptr().cast(), n, &mut got) };
     (ok != 0 && got == n).then_some(v)
 }
-pub fn memory_patcher(o: Options) {
+
+pub fn write(base: usize, list: &[Patch]) {
+    for (at, _, new) in list {
+        let mut old = 0u32;
+        unsafe {
+            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
+            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
+            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
+        }
+    }
+}
+
+/// `full`: every patch the options ask for; else only the cutscenes' black bars (nothing else is wanted).
+pub fn memory_patcher(o: Options, full: bool) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
@@ -1084,6 +1097,14 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
+                if !full {
+                    match crate::letterbox::remove(base, &o) {
+                        Ok(()) => return,
+                        Err(b) => bad = b, // perhaps it is still being read in
+                    }
+                    addr = m.base + m.size.max(0x1000);
+                    continue;
+                }
                 if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
@@ -1116,15 +1137,9 @@ pub fn memory_patcher(o: Options) {
                         let my = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
                         eprintln!("uw: safe zone slider min set to x={mx}, y={my} (vanilla {SAFEZONE_VANILLA_MIN})");
                     }
-                    for (at, _, new) in &list {
-                        let mut old = 0u32;
-                        unsafe {
-                            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
-                            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
-                            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
-                        }
-                    }
+                    write(base, &list);
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
+                    crate::letterbox::remove_or_say(base, &o);
                     return;
                 }
             }

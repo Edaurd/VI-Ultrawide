@@ -2,6 +2,7 @@
 //! Options (uw-options.ini, created on first start): res_x/res_y, borderless_fullscreen, fov_scale. Anything left
 //! empty has no effect. Linux/Proton needs WINEDLLOVERRIDES=dxgi=n,b ; Windows needs nothing.
 #![allow(unsafe_code)]
+mod letterbox;
 mod options;
 mod patches;
 mod proxy;
@@ -76,7 +77,10 @@ pub unsafe extern "system" fn DllMain(_h: *mut c_void, reason: u32, _r: *mut c_v
         if patches::wanted(&o) {
             set_env("VICTORY_NO_UW", "1"); // a build with its own ultrawide module stands aside
             let o2 = o.clone();
-            std::thread::spawn(move || patches::memory_patcher(o2));
+            std::thread::spawn(move || patches::memory_patcher(o2, true));
+        } else if o.disable_letterbox {
+            let o2 = o.clone();
+            std::thread::spawn(move || patches::memory_patcher(o2, false));
         }
         if o.borderless != options::Borderless::Off {
             let (mode, res) = (o.borderless, o.res);
