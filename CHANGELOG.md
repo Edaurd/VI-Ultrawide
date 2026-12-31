@@ -6,6 +6,7 @@
 - `ui_16x9` (off by default): the HUD, prompts and menus stay in the middle 16:9 of a wider screen.
 - `map_ultrawide` (on by default): with `ui_16x9`, the pause menu's map alone fills the whole width.
 - Darner and Tequila: loaded from their `mods` folder, the mod adds these two options and leaves the rest to the port's own ultrawide support.
+- `safezone_min_x = auto` / `safezone_min_y = auto`: lowers the Safe Zone slider's floor just far enough to bring the HUD in to 16:9 at the resolution in use (`0.5` across on 32:9, `0.744` on 3440x1440; down on screens taller than 16:9).
 
 ### Fixed
 - LMB (LarpMoreBetter) 0.9: the pause menu's map stayed in the middle 16:9 with `map_ultrawide = true`, and so did the whole interface with `ui_16x9 = false`. LMB draws the whole interface on a 3840x2160 canvas and centres it, whatever the screen's shape; the canvas now gets the screen's shape.
