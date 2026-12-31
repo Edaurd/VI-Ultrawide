@@ -6,6 +6,7 @@ mod lmb;
 mod options;
 mod patches;
 mod proxy;
+mod scope;
 mod sys;
 mod tiles;
 mod ui_box;
@@ -90,7 +91,7 @@ pub unsafe extern "system" fn DllMain(_h: *mut c_void, reason: u32, _r: *mut c_v
             set_env("VICTORY_NO_UW", "1"); // a build with its own ultrawide module stands aside
             let o2 = o.clone();
             std::thread::spawn(move || patches::memory_patcher(o2, true));
-        } else if o.ui_16x9 {
+        } else if o.ui_16x9 || o.scope_16x9 {
             let o2 = o.clone();
             std::thread::spawn(move || patches::memory_patcher(o2, false));
         }

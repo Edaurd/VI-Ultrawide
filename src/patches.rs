@@ -1211,6 +1211,28 @@ pub fn ui_box_or_say(base: usize, o: &Options) {
     }
 }
 
+/// Keeps the lens of binoculars and scopes from streaking on a wide screen (scope_16x9).
+/// Err: the places where the game's code is another, nothing is changed.
+fn scope(base: usize, o: &Options) -> Result<(), Vec<usize>> {
+    if !o.scope_16x9 { return Ok(()) }
+    let read = |rva: usize, n: usize| peek(base + rva, n);
+    let bad = differing(&crate::scope::patches(0)[1..], &read);
+    if !bad.is_empty() { return Err(bad) }
+    let Some(at) = alloc_near(base, &read, crate::scope::MEM) else {
+        eprintln!("uw: no memory near the game; binoculars and scopes are left as they are");
+        return Ok(());
+    };
+    write(base, &crate::scope::patches(at - base));
+    eprintln!("uw: binoculars and scopes: lens fitted to the wide screen");
+    Ok(())
+}
+
+fn scope_or_say(base: usize, o: &Options) {
+    if let Err(bad) = scope(base, o) {
+        eprintln!("uw: game code differs at {}; binoculars and scopes are left as they are", offsets(&bad));
+    }
+}
+
 pub fn write(base: usize, list: &[Patch]) {
     for (at, _, new) in list {
         let mut old = 0u32;
@@ -1222,13 +1244,14 @@ pub fn write(base: usize, list: &[Patch]) {
     }
 }
 
-/// `full`: the picture is made wide here, else by the host (host_is_wide) or not at all.
+/// `full`: every patch the options ask for; else only the standalone fixes that are wanted (ui_box, scope).
 pub fn memory_patcher(o: Options, full: bool) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
     let mut seen: Vec<(usize, (u32, u32), bool)> = vec![]; // (base, id, patchable)
     let mut bad: Vec<usize> = vec![]; // differing offsets
+    let (mut ui_box_done, mut scope_done) = (false, false);
     // 30 min: a fork may prepare thousands of pipelines before it maps the game (VIctory-xmem: 8 min)
     while start.elapsed() < std::time::Duration::from_secs(1800) {
         let mut addr = 0x10000usize;
@@ -1249,10 +1272,20 @@ pub fn memory_patcher(o: Options, full: bool) {
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
                 if !full {
-                    match ui_box(base, &o) {
-                        Ok(()) => return,
-                        Err(b) => bad = b, // perhaps it is still being read in
+                    let mut pending = false;
+                    if o.ui_16x9 && !ui_box_done {
+                        match ui_box(base, &o) {
+                            Ok(()) => ui_box_done = true,
+                            Err(b) => { bad = b; pending = true; } // perhaps it is still being read in
+                        }
                     }
+                    if o.scope_16x9 && !scope_done {
+                        match scope(base, &o) {
+                            Ok(()) => scope_done = true,
+                            Err(b) => { bad = b; pending = true; }
+                        }
+                    }
+                    if !pending { return; }
                     addr = m.base + m.size.max(0x1000);
                     continue;
                 }
@@ -1294,6 +1327,7 @@ pub fn memory_patcher(o: Options, full: bool) {
                     write(base, &list);
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
                     ui_box_or_say(base, &o);
+                    scope_or_say(base, &o);
                     return;
                 }
             }
