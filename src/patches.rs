@@ -11,7 +11,7 @@ use crate::sys::*;
 use crate::tiles;
 
 pub type Patch = (usize, Vec<u8>, Vec<u8>);
-type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
+pub type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
 
 const PRESET_TABLE: usize = 0x615C0C0; // 5 entries of (w, h, fps, 1)
 const ASSERT: usize = 0x247AF2B;
@@ -35,13 +35,13 @@ const FOV_ASPECT_DISP: usize = 0x4163244;
 /// real aspect and the target's own formula becomes aspect / aspect = 1 (FOV unchanged, Hor+), like fov_scale 0.5.
 const FOV_ASPECT_CALL: usize = 0x416323B;
 
-fn f32b(v: f64) -> [u8; 4] {
+pub fn f32b(v: f64) -> [u8; 4] {
     (v as f32).to_le_bytes()
 }
-fn rel(target: usize, next: usize) -> [u8; 4] {
+pub fn rel(target: usize, next: usize) -> [u8; 4] {
     (target as i64 - next as i64).to_le_bytes()[..4].try_into().unwrap()
 }
-fn hex(s: &str) -> Vec<u8> {
+pub fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
@@ -491,8 +491,8 @@ const FIT_HOOK: usize = 0x12a5002;
 const FIT_CAVE: usize = 0x5F40A00; // zero-filled .text tail, before MENU_CAVE
 const DESIGN_GETTER: usize = 0x7bcd50;
 
-fn fit_cave() -> Vec<u8> {
-    let mut a = Asm { at: FIT_CAVE, c: vec![], labels: vec![], fix: vec![] };
+fn fit_cave(at: usize) -> Vec<u8> {
+    let mut a = Asm { at, c: vec![], labels: vec![], fix: vec![] };
     a.b("488b83e8000000").b("4885c0").j("0f84", "out") // mov rax, [rbx+0xe8]; test rax, rax
         .b("83781c01").j("0f85", "out") // cmp dword [rax+0x1c], 1: stretch
         .b("80b95501000000").j("0f84", "out") // cmp byte [rcx+0x155], 0: has its own design size
@@ -505,6 +505,12 @@ fn fit_cave() -> Vec<u8> {
     a.resolve();
     assert!(a.c.len() <= SHOWALL_CAVE - FIT_CAVE);
     a.c
+}
+
+pub fn dialog_fit(at: usize) -> [Patch; 2] {
+    let cave = fit_cave(at);
+    let call = |to: usize| [vec![0xe8], rel(to, FIT_HOOK + 5).to_vec()].concat();
+    [(at, vec![0; cave.len()], cave), (FIT_HOOK, call(DESIGN_GETTER), call(at))]
 }
 
 /// Loading screen art: Scaleform movies of the loading screens (2560x1440 stage) are set to NoBorder (scale mode 3),
@@ -520,8 +526,8 @@ const VIEW_ENTRY: &str = "565755534881ecc8000000";
 const SCALE_MODE_READ: usize = 0x13CC16F;
 const SHOWALL_CAVE: usize = FIT_CAVE + 0x6E; // right after FIT_CAVE's code (0x6e bytes), up to MENU_CAVE
 
-fn showall_cave() -> (Vec<u8>, usize) {
-    let mut a = Asm { at: SHOWALL_CAVE, c: vec![], labels: vec![], fix: vec![] };
+fn showall_cave(at: usize) -> (Vec<u8>, usize) {
+    let mut a = Asm { at, c: vec![], labels: vec![], fix: vec![] };
     a.b("83b9f000000003").j("0f85", "out") // cmp dword [rcx+0xf0], 3 (NoBorder); jne out
         .b("8b81bc000000").b("6bc010").b("99").b("41b809000000").b("41f7f8") // eax = height * 16 / 9: the stage's width
         .b("448b89b8000000").b("4439c8").j("0f8d", "out") // r9d = width; cmp eax, r9d; jge out (not wider than 16:9)
@@ -538,13 +544,13 @@ fn showall_cave() -> (Vec<u8>, usize) {
     (a.c, mode_at)
 }
 
-fn loading_art() -> Vec<Patch> {
-    let (cave, mode_at) = showall_cave();
+pub fn loading_art(at: usize) -> Vec<Patch> {
+    let (cave, mode_at) = showall_cave(at);
     let jmp = |from: usize, to: usize, len: usize| { let mut j = vec![0xe9]; j.extend(rel(to, from + 5)); j.resize(len, 0x90); j };
     vec![
-        (SHOWALL_CAVE, vec![0; cave.len()], cave),
-        (VIEW_UPDATE, hex(VIEW_ENTRY), jmp(VIEW_UPDATE, SHOWALL_CAVE, VIEW_ENTRY.len() / 2)),
-        (SCALE_MODE_READ, hex("8b86f0000000"), jmp(SCALE_MODE_READ, SHOWALL_CAVE + mode_at, 6)),
+        (at, vec![0; cave.len()], cave),
+        (VIEW_UPDATE, hex(VIEW_ENTRY), jmp(VIEW_UPDATE, at, VIEW_ENTRY.len() / 2)),
+        (SCALE_MODE_READ, hex("8b86f0000000"), jmp(SCALE_MODE_READ, at + mode_at, 6)),
     ]
 }
 
@@ -590,12 +596,9 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
             p.push((d, rel(0x75eaee0, d + 4).to_vec(), rel(at, d + 4).to_vec()));
         }
     }
-    let cave = fit_cave();
-    p.push((FIT_CAVE, vec![0; cave.len()], cave));
-    let call = |to: usize| [vec![0xe8], rel(to, FIT_HOOK + 5).to_vec()].concat();
-    p.push((FIT_HOOK, call(DESIGN_GETTER), call(FIT_CAVE)));
+    p.extend(dialog_fit(FIT_CAVE));
     if !o.loading_fill {
-        p.extend(loading_art());
+        p.extend(loading_art(SHOWALL_CAVE));
     }
     let mut entry = None;
     if let Some(k) = menu_k {
@@ -656,28 +659,29 @@ fn hud_k(o: &Options) -> Option<f64> {
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.
-struct Asm { at: usize, c: Vec<u8>, labels: Vec<(&'static str, usize)>, fix: Vec<(usize, &'static str)> }
+pub struct Asm { pub at: usize, pub c: Vec<u8>, labels: Vec<(&'static str, usize)>, fix: Vec<(usize, &'static str)> }
 impl Asm {
-    fn b(&mut self, h: &str) -> &mut Self { self.c.extend(hex(h)); self }
-    fn d(&mut self, v: u32) -> &mut Self { self.c.extend(v.to_le_bytes()); self }
-    fn to(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 4; self.c.extend(rel(rva, n)); self }
-    fn j(&mut self, op: &str, l: &'static str) -> &mut Self { self.b(op); self.fix.push((self.c.len(), l)); self.c.extend([0; 4]); self }
-    fn l(&mut self, l: &'static str) -> &mut Self { self.labels.push((l, self.c.len())); self }
+    pub fn new(at: usize) -> Self { Asm { at, c: vec![], labels: vec![], fix: vec![] } }
+    pub fn b(&mut self, h: &str) -> &mut Self { self.c.extend(hex(h)); self }
+    pub fn d(&mut self, v: u32) -> &mut Self { self.c.extend(v.to_le_bytes()); self }
+    pub fn to(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 4; self.c.extend(rel(rva, n)); self }
+    pub fn j(&mut self, op: &str, l: &'static str) -> &mut Self { self.b(op); self.fix.push((self.c.len(), l)); self.c.extend([0; 4]); self }
+    pub fn l(&mut self, l: &'static str) -> &mut Self { self.labels.push((l, self.c.len())); self }
     /// disp32 to `rva` for an instruction that has one imm8 after the displacement
-    fn to_imm(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self }
+    pub fn to_imm(&mut self, rva: usize) -> &mut Self { let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self }
     /// cmp byte [rip+rva], 0
-    fn cmp0(&mut self, rva: usize) -> &mut Self { self.cmp_b(rva, 0) }
+    pub fn cmp0(&mut self, rva: usize) -> &mut Self { self.cmp_b(rva, 0) }
     /// cmp byte [rip+rva], imm8
-    fn cmp_b(&mut self, rva: usize, imm: u8) -> &mut Self { self.b("803d"); let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self.c.push(imm); self }
-    fn rva(&self, l: &str) -> usize { self.at + self.labels.iter().find(|x| x.0 == l).unwrap().1 }
-    fn resolve(&mut self) {
+    pub fn cmp_b(&mut self, rva: usize, imm: u8) -> &mut Self { self.b("803d"); let n = self.at + self.c.len() + 5; self.c.extend(rel(rva, n)); self.c.push(imm); self }
+    pub fn rva(&self, l: &str) -> usize { self.at + self.labels.iter().find(|x| x.0 == l).unwrap().1 }
+    pub fn resolve(&mut self) {
         for (p, l) in std::mem::take(&mut self.fix) {
             let t = self.labels.iter().find(|x| x.0 == l).unwrap_or_else(|| panic!("label {l}")).1;
             self.c[p..p + 4].copy_from_slice(&rel(t, p + 4));
         }
     }
     /// r10d = [[reg+0xb0]] when that is a plausible pointer; jump to `yes` for the hud/minimap hashes, else `no`.
-    fn hud_hash(&mut self, rcx: bool, yes: &'static str, no: &'static str) -> &mut Self {
+    pub fn hud_hash(&mut self, rcx: bool, yes: &'static str, no: &'static str) -> &mut Self {
         self.b(if rcx { "4c8b91b0000000" } else { "4c8b96b0000000" }) // mov r10, [rcx/rsi+0xb0]
             .b("4981fa00000100").j("0f82", no) // cmp r10, 0x10000; jb
             .b("49bbffffffffff7f0000").b("4d39da").j("0f87", no) // cmp r10, 0x7fffffffffff; ja
@@ -786,11 +790,11 @@ const SETTINGS_APPLY: usize = 0x1D70C40;
 const MAP_CAM: (usize, &str) = (0xACA563, "c4e36921c310"); // vinsertps xmm0, xmm2, xmm3, 0x10: SetWindow (w, h)
 const MAP_OVERLAYS: (usize, &str) = (0x2A60E7D, "c4e34121f610"); // vinsertps xmm6, xmm7, xmm6, 0x10: overlay size
 const MAP_WINDOW: (usize, &str) = (0x1833EA0, "5657534883ec50"); // map window from the UI size (pause map) or constants
-const CURSOR_X: (usize, &str) = (0x2324701, "c5fa100b488db740010000"); // vmovss xmm1, [rbx]; lea rsi, [rdi+0x140]
+pub const CURSOR_X: (usize, &str) = (0x2324701, "c5fa100b488db740010000"); // vmovss xmm1, [rbx]; lea rsi, [rdi+0x140]
 const CURSOR_Y: (usize, &str) = (0x2324714, "c5fa104b04"); // vmovss xmm1, [rbx+4]
-const CURSOR_DRAW: (usize, &str) = (0x232474A, "c5fb1006488d542440c5f82902"); // px for the map renderer 0x2a7ebe0
+pub const CURSOR_DRAW: (usize, &str) = (0x232474A, "c5fb1006488d542440c5f82902"); // px for the map renderer 0x2a7ebe0
 /// Loads of the cursor's +0x140 (site, bytes, xmm, camera px; false = UI px for the normaliser that divides by it).
-const CURSOR_READS: [(usize, &str, u8, bool); 5] = [
+pub const CURSOR_READS: [(usize, &str, u8, bool); 5] = [
     (0x2324F1D, "c5fb108740010000", 0, true),  // pick 0x2a7eb60
     (0x2322FEC, "c5fb108640010000", 0, true),  // hover / blip hit 0x2324d50
     (0x23240FA, "c5fb108740010000", 0, true),  // getter 0x23240d0 (marker placement)
@@ -905,7 +909,7 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
 }
 
 /// Fresh executable memory within rel32 reach above the game image.
-fn alloc_near(base: usize, read: Read, bytes: usize) -> Option<usize> {
+pub fn alloc_near(base: usize, read: Read, bytes: usize) -> Option<usize> {
     let pe = u32::from_le_bytes(read(0x3c, 4)?.try_into().ok()?) as usize;
     let size = u32::from_le_bytes(read(pe + 0x50, 4)?.try_into().ok()?) as usize;
     let start = (base + size + 0xffff) & !0xffff;
@@ -1026,11 +1030,11 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
 }
 
 /// Offsets of the patches whose expected bytes are not there.
-fn differing(p: &[Patch], read: Read) -> Vec<usize> {
+pub fn differing(p: &[Patch], read: Read) -> Vec<usize> {
     p.iter().filter(|(at, old, _)| read(*at, old.len()).as_ref() != Some(old)).map(|x| x.0).collect()
 }
 
-fn offsets(v: &[usize]) -> String {
+pub fn offsets(v: &[usize]) -> String {
     let mut s = v.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(", ");
     if v.len() > 8 { s += &format!(" and {} more", v.len() - 8) }
     s
@@ -1154,13 +1158,72 @@ unsafe extern "system" {
 }
 /// Copies n bytes, or None if any page is unreadable. Unlike a plain read it cannot fault: the host
 /// (Dar***) maps and reprotects memory on other threads, so a page checked readable can be gone a moment later.
-fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
+pub fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
     let mut v = vec![0u8; n];
     let mut got = 0usize;
     let ok = unsafe { ReadProcessMemory(-1isize as *mut c_void, addr as *const c_void, v.as_mut_ptr().cast(), n, &mut got) };
     (ok != 0 && got == n).then_some(v)
 }
-pub fn memory_patcher(o: Options) {
+/// The base of the game when it is this process's own program (a native port), not an image a host mapped.
+pub fn native_game() -> Option<usize> {
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    // The hosts' programs have two sections more than the original: the date alone names the build.
+    image_id(&|rva, n| peek(base + rva, n)).is_some_and(|id| BUILDS.iter().any(|b| b.0 == id.0)).then_some(base)
+}
+
+/// Whether this process is a classic host with ultrawide of its own (Tequila, Vodka: a port of this mod; Darner): both would change
+/// the same places in the game.
+pub fn host_is_wide() -> bool {
+    const MARKS: [&[u8]; 2] = [b"VI-Ultrawide by outcome", b"DARNER_HUD_PLACEMENT"];
+    let exe = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
+    MARKS.iter().any(|m| has(&exe, m))
+}
+
+fn has(all: &[u8], mark: &[u8]) -> bool {
+    let mut rest = all;
+    while let Some(i) = rest.iter().position(|b| *b == mark[0]) {
+        if rest[i..].starts_with(mark) { return true }
+        rest = &rest[i + 1..];
+    }
+    false
+}
+
+/// Keeps the UI in 16:9 (ui_16x9). Err: the places where the game's code is another, nothing is changed.
+pub fn ui_box(base: usize, o: &Options) -> Result<(), Vec<usize>> {
+    if !o.ui_16x9 { return Ok(()) }
+    let read = |rva: usize, n: usize| peek(base + rva, n);
+    // (The first patch is our own memory: not there yet.)
+    let bad = differing(&crate::ui_box::patches(0, o.map_ultrawide)[1..], &read);
+    if !bad.is_empty() { return Err(bad) }
+    let Some(at) = alloc_near(base, &read, crate::ui_box::MEM) else {
+        eprintln!("uw: no memory near the game; the UI is left as it is");
+        return Ok(());
+    };
+    let list = crate::ui_box::patches(at - base, o.map_ultrawide);
+    write(base, &list);
+    eprintln!("uw: the HUD and menus keep to the middle 16:9, the map {} ({} patches)", if o.map_ultrawide { "is wide" } else { "too" }, list.len());
+    Ok(())
+}
+
+pub fn ui_box_or_say(base: usize, o: &Options) {
+    if let Err(bad) = ui_box(base, o) {
+        eprintln!("uw: game code differs at {}; the UI is left as it is", offsets(&bad));
+    }
+}
+
+pub fn write(base: usize, list: &[Patch]) {
+    for (at, _, new) in list {
+        let mut old = 0u32;
+        unsafe {
+            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
+            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
+            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
+        }
+    }
+}
+
+/// `full`: the picture is made wide here, else by the host (host_is_wide) or not at all.
+pub fn memory_patcher(o: Options, full: bool) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
@@ -1185,6 +1248,14 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
+                if !full {
+                    match ui_box(base, &o) {
+                        Ok(()) => return,
+                        Err(b) => bad = b, // perhaps it is still being read in
+                    }
+                    addr = m.base + m.size.max(0x1000);
+                    continue;
+                }
                 if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
@@ -1220,15 +1291,9 @@ pub fn memory_patcher(o: Options) {
                         let my = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
                         eprintln!("uw: safe zone slider min set to x={mx}, y={my} (vanilla {SAFEZONE_VANILLA_MIN})");
                     }
-                    for (at, _, new) in &list {
-                        let mut old = 0u32;
-                        unsafe {
-                            VirtualProtect((base + at) as *mut c_void, new.len(), 0x40, &mut old);
-                            std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
-                            VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
-                        }
-                    }
+                    write(base, &list);
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
+                    ui_box_or_say(base, &o);
                     return;
                 }
             }
@@ -1308,7 +1373,7 @@ mod tests {
 
     #[test]
     fn fit_cave_hooks_the_design_getter() {
-        let c = super::fit_cave();
+        let c = super::fit_cave(super::FIT_CAVE);
         std::fs::write(std::env::temp_dir().join("fit_cave.bin"), &c).unwrap();
         // ends in jmp to the getter the replaced call went to, and the replaced bytes are the game's
         let end = super::FIT_CAVE + c.len();
@@ -1320,10 +1385,10 @@ mod tests {
 
     #[test]
     fn loading_art_is_fitted_unless_fill() {
-        let (c, _) = super::showall_cave();
+        let (c, _) = super::showall_cave(super::SHOWALL_CAVE);
         std::fs::write(std::env::temp_dir().join("showall_cave.bin"), &c).unwrap();
         assert!(super::SHOWALL_CAVE + c.len() <= super::MENU_CAVE);
-        assert!(super::FIT_CAVE + super::fit_cave().len() <= super::SHOWALL_CAVE);
+        assert!(super::FIT_CAVE + super::fit_cave(super::FIT_CAVE).len() <= super::SHOWALL_CAVE);
         let o = |fill| crate::options::Options { res: Some((3440, 1440)), loading_fill: fill, ..Default::default() };
         let hooked = |p: Vec<super::Patch>| p.iter().any(|x| x.0 == super::SCALE_MODE_READ && x.1 == super::hex("8b86f0000000"));
         assert!(hooked(super::memory_only(&o(false), None, None)));
@@ -1471,6 +1536,43 @@ mod tests {
         let pb = super::patch_list(&both, &read).unwrap();
         assert_eq!(pb[1].2, 0.4f32.to_le_bytes().to_vec());
         assert_eq!(&pb[0].2[0x10..0x18], &[0.5f32.to_le_bytes(), 0.4f32.to_le_bytes()].concat());
+    }
+}
+
+#[cfg(test)]
+mod ui_box_tests {
+    /// UW_GAME=game_scarlett_master.exe (or a port's own program): the UI's patches fit it, and none is where the other patches are.
+    #[test]
+    fn fits_the_game_beside_the_other_patches() {
+        let Ok(exe) = std::env::var("UW_GAME") else { return };
+        let file = std::fs::read(exe).unwrap();
+        let int = |at: usize, n: usize| file[at..at + n].iter().rev().fold(0usize, |v, b| v << 8 | *b as usize);
+        let pe = int(0x3c, 4);
+        let sections: Vec<_> = (0..int(pe + 6, 2)).map(|i| pe + 24 + int(pe + 20, 2) + 40 * i).map(|s| (int(s + 12, 4), int(s + 16, 4), int(s + 20, 4))).collect();
+        let read = |rva: usize, n: usize| {
+            let s = sections.iter().rev().find(|s| s.0 <= rva)?;
+            // (Behind what the file has of a section, memory has zeros.)
+            Some((rva - s.0..rva - s.0 + n).map(|i| if i < s.1 { file[s.2 + i] } else { 0 }).collect())
+        };
+        let ours = crate::ui_box::patches(0xC000000, false);
+        assert_eq!(super::differing(&ours[1..], &read), Vec::<usize>::new());
+        for (res, hud_scale) in [((3440, 1440), None), ((5120, 1440), Some(0.8)), ((3840, 1080), Some(1.2))] {
+            let o = crate::options::Options { res: Some(res), hud_scale, safezone_min_x: Some(0.5), ..Default::default() };
+            let mut all = super::patch_list(&o, &read).unwrap();
+            all.extend(super::memory_only(&o, Some(0xC010000), Some(0xC020000)));
+            assert!(all.len() > 50);
+            for (at, old, _) in &ours[1..] {
+                for (b, bold, _) in &all {
+                    assert!(at + old.len() <= *b || b + bold.len() <= *at, "{at:#x} and {b:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marks_are_found() {
+        assert!(super::has(b"..VVI-Ultrawide by outcome.", b"VI-Ultrawide by outcome"));
+        assert!(!super::has(b"VI-Ultrawide by", b"VI-Ultrawide by outcome") && !super::has(b"", b"x"));
     }
 }
 
