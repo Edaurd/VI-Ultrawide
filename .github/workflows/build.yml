@@ -1,0 +1,21 @@
+name: Build VI-Ultrawide
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build release DLL
+        run: cargo build --release --locked
+
+      - name: Upload dxgi.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: VI-Ultrawide-dxgi
+          path: target/x86_64-pc-windows-msvc/release/dxgi.dll
