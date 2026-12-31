@@ -1233,6 +1233,32 @@ fn scope_or_say(base: usize, o: &Options) {
     }
 }
 
+pub fn safezone_and_picker(base: usize, o: &Options) -> Result<(), Vec<usize>> {
+    if o.ui_16x9 || (o.safezone_min_x.is_none() && o.safezone_min_y.is_none()) { return Ok(()) }
+    let read = |rva: usize, n: usize| peek(base + rva, n);
+    let mx = o.safezone_min_x.unwrap_or(SAFEZONE_VANILLA_MIN);
+    let my = o.safezone_min_y.unwrap_or(SAFEZONE_VANILLA_MIN);
+    let mut list = safezone_range(mx, my);
+    let bad = differing(&list, &read);
+    if !bad.is_empty() { return Err(bad) }
+    let picker = picker_area(o);
+    let picker_bad = differing(&picker, &read);
+    if picker_bad.is_empty() {
+        list.extend(picker);
+    } else {
+        eprintln!("uw: game code differs at {}; action picker patch left out", offsets(&picker_bad));
+    }
+    write(base, &list);
+    eprintln!("uw: safe zone slider min set to x={mx}, y={my} (vanilla {SAFEZONE_VANILLA_MIN}) ({} patches)", list.len());
+    Ok(())
+}
+
+pub fn safezone_and_picker_or_say(base: usize, o: &Options) {
+    if let Err(bad) = safezone_and_picker(base, o) {
+        eprintln!("uw: game code differs at {}; safe zone left as it is", offsets(&bad));
+    }
+}
+
 pub fn write(base: usize, list: &[Patch]) {
     for (at, _, new) in list {
         let mut old = 0u32;
@@ -1251,7 +1277,7 @@ pub fn memory_patcher(o: Options, full: bool) {
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
     let mut seen: Vec<(usize, (u32, u32), bool)> = vec![]; // (base, id, patchable)
     let mut bad: Vec<usize> = vec![]; // differing offsets
-    let (mut ui_box_done, mut scope_done, mut letterbox_done) = (false, false, false);
+    let (mut ui_box_done, mut scope_done, mut letterbox_done, mut sz_done) = (false, false, false, false);
     // 30 min: a fork may prepare thousands of pipelines before it maps the game (VIctory-xmem: 8 min)
     while start.elapsed() < std::time::Duration::from_secs(1800) {
         let mut addr = 0x10000usize;
@@ -1288,6 +1314,12 @@ pub fn memory_patcher(o: Options, full: bool) {
                     if o.disable_letterbox && !letterbox_done {
                         match crate::letterbox::remove(base, &o) {
                             Ok(()) => letterbox_done = true,
+                            Err(b) => { bad = b; pending = true; }
+                        }
+                    }
+                    if !o.ui_16x9 && (o.safezone_min_x.is_some() || o.safezone_min_y.is_some()) && !sz_done {
+                        match safezone_and_picker(base, &o) {
+                            Ok(()) => sz_done = true,
                             Err(b) => { bad = b; pending = true; }
                         }
                     }
