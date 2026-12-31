@@ -1244,14 +1244,14 @@ pub fn write(base: usize, list: &[Patch]) {
     }
 }
 
-/// `full`: every patch the options ask for; else only the standalone fixes that are wanted (ui_box, scope).
+/// `full`: every patch the options ask for; else only the standalone fixes that are wanted (ui_box, scope, letterbox).
 pub fn memory_patcher(o: Options, full: bool) {
     let start = std::time::Instant::now();
     let (mut hud_mem, mut hud_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, stub page)
     let (mut pages_mem, mut pages_tried): (Option<(usize, usize)>, bool) = (None, false); // (image base, page array)
     let mut seen: Vec<(usize, (u32, u32), bool)> = vec![]; // (base, id, patchable)
     let mut bad: Vec<usize> = vec![]; // differing offsets
-    let (mut ui_box_done, mut scope_done) = (false, false);
+    let (mut ui_box_done, mut scope_done, mut letterbox_done) = (false, false, false);
     // 30 min: a fork may prepare thousands of pipelines before it maps the game (VIctory-xmem: 8 min)
     while start.elapsed() < std::time::Duration::from_secs(1800) {
         let mut addr = 0x10000usize;
@@ -1282,6 +1282,12 @@ pub fn memory_patcher(o: Options, full: bool) {
                     if o.scope_16x9 && !scope_done {
                         match scope(base, &o) {
                             Ok(()) => scope_done = true,
+                            Err(b) => { bad = b; pending = true; }
+                        }
+                    }
+                    if o.disable_letterbox && !letterbox_done {
+                        match crate::letterbox::remove(base, &o) {
+                            Ok(()) => letterbox_done = true,
                             Err(b) => { bad = b; pending = true; }
                         }
                     }
@@ -1328,6 +1334,7 @@ pub fn memory_patcher(o: Options, full: bool) {
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
                     ui_box_or_say(base, &o);
                     scope_or_say(base, &o);
+                    crate::letterbox::remove_or_say(base, &o);
                     return;
                 }
             }

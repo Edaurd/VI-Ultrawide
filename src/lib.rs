@@ -2,6 +2,7 @@
 //! Options (uw-options.ini, created on first start): res_x/res_y, borderless_fullscreen, fov_scale. Anything left
 //! empty has no effect. Linux/Proton needs WINEDLLOVERRIDES=dxgi=n,b ; Windows needs nothing.
 #![allow(unsafe_code)]
+mod letterbox;
 mod lmb;
 mod options;
 mod patches;
@@ -59,7 +60,9 @@ pub unsafe extern "system" fn DllMain(_h: *mut c_void, reason: u32, _r: *mut c_v
             return 1;
         }
         if patches::host_is_wide() {
-            if o.ui_16x9 { std::thread::spawn(move || patches::memory_patcher(o, false)); }
+            if o.ui_16x9 || o.scope_16x9 || o.disable_letterbox {
+                std::thread::spawn(move || patches::memory_patcher(o, false));
+            }
             return 1;
         }
         patches::restore_exe();
@@ -91,7 +94,7 @@ pub unsafe extern "system" fn DllMain(_h: *mut c_void, reason: u32, _r: *mut c_v
             set_env("VICTORY_NO_UW", "1"); // a build with its own ultrawide module stands aside
             let o2 = o.clone();
             std::thread::spawn(move || patches::memory_patcher(o2, true));
-        } else if o.ui_16x9 || o.scope_16x9 {
+        } else if o.ui_16x9 || o.scope_16x9 || o.disable_letterbox {
             let o2 = o.clone();
             std::thread::spawn(move || patches::memory_patcher(o2, false));
         }
